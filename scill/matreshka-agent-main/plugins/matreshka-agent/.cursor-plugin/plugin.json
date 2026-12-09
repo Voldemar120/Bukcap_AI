@@ -1,0 +1,15 @@
+{
+  "name": "matreshka-agent",
+  "version": "0.4.0",
+  "description": "Orchestrates coding-agent work from specification and planning through tested implementation, review, verification, and handoff.",
+  "author": {
+    "name": "Matreshka Agent contributors"
+  },
+  "license": "MIT",
+  "keywords": [
+    "coding-agents",
+    "orchestration",
+    "software-development"
+  ],
+  "skills": "./skills"
+}

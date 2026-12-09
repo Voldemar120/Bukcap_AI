@@ -1,0 +1,6 @@
+interface:
+  display_name: "Plan Software Work · Matreshka Agent"
+  short_description: "Matreshka Agent: turn designs into executable tasks"
+  default_prompt: "Use $planning-software-work to turn this confirmed specification into a detailed, reviewable implementation plan."
+policy:
+  allow_implicit_invocation: true

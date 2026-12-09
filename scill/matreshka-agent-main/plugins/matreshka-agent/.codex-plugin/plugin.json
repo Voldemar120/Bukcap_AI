@@ -1,0 +1,32 @@
+{
+  "name": "matreshka-agent",
+  "version": "0.4.0",
+  "description": "Orchestrates coding-agent work from specification and planning through tested implementation, review, verification, and handoff.",
+  "author": {
+    "name": "Matreshka Agent contributors"
+  },
+  "license": "MIT",
+  "keywords": [
+    "coding-agents",
+    "orchestration",
+    "software-development"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Matreshka Agent",
+    "shortDescription": "Build end-to-end or run individual verified coding workflows.",
+    "longDescription": "A permission-aware controller and eleven portable skills for plain-language end-to-end builds, durable UX/UI design contracts, security-by-design specifications, plans, implementation, review, verification, and verified handoff.",
+    "developerName": "Matreshka Agent contributors",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "brandColor": "#6D5BD0",
+    "defaultPrompt": [
+      "Build this application end to end from a plain-language request while preserving permission gates.",
+      "Design a coherent product experience and keep it consistent with the project design contract.",
+      "Run this coding task with the balanced profile and verify the result."
+    ]
+  }
+}
