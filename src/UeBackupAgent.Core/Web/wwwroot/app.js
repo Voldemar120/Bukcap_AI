@@ -274,7 +274,7 @@
     }
 
     pill.textContent = label;
-    pill.className = 'pill ' + cls;
+    pill.className = 'badge ' + cls;
     detail.textContent = status.nextCycleUtc ? 'следующая проверка: ' + fmtDate(status.nextCycleUtc) : '';
 
     if (status.configError) {
@@ -313,7 +313,7 @@
     } catch (error) {
       const pill = $('state-pill');
       pill.textContent = 'нет связи';
-      pill.className = 'pill error';
+      pill.className = 'badge error';
     }
   }
 

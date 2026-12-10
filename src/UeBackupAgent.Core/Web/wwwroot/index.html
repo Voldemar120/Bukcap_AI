@@ -8,164 +8,238 @@
   <script>window.__UEBA_TOKEN__ = "__UEBA_TOKEN__";</script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo">UE</span>
-      <div>
-        <h1>UE Backup Agent</h1>
-        <p class="subtle">Локальный агент автобэкапа проектов Unreal Engine</p>
-      </div>
-    </div>
-    <div class="agent-state">
-      <span id="state-pill" class="pill idle">простой</span>
-      <span id="state-detail" class="subtle">—</span>
-    </div>
-  </header>
+  <div class="glow glow-a" aria-hidden="true"></div>
+  <div class="glow glow-b" aria-hidden="true"></div>
 
-  <section id="progress-panel" class="panel progress hidden">
-    <div class="progress-head">
-      <strong id="progress-project">—</strong>
-      <span id="progress-phase" class="subtle">—</span>
-    </div>
-    <div class="bar"><div id="progress-fill" class="bar-fill"></div></div>
-    <div class="progress-meta">
-      <span id="progress-file" class="mono">—</span>
-      <span id="progress-bytes" class="subtle">—</span>
-      <span id="progress-eta" class="subtle">—</span>
-    </div>
-    <div class="row gap">
-      <button id="btn-pause" class="secondary">Пауза</button>
-      <button id="btn-resume" class="secondary">Продолжить</button>
-      <button id="btn-cancel" class="danger">Отмена</button>
-    </div>
-  </section>
-
-  <div id="config-error" class="banner error hidden"></div>
-
-  <nav class="tabs">
-    <button class="tab active" data-tab="projects">Проекты</button>
-    <button class="tab" data-tab="versions">Версии</button>
-    <button class="tab" data-tab="log">Лог</button>
-    <button class="tab" data-tab="settings">Настройки</button>
-  </nav>
-
-  <main>
-    <section id="tab-projects" class="tab-panel">
-      <div class="row gap space-between">
-        <h2>Проекты</h2>
-        <div class="row gap">
-          <button id="btn-refresh" class="secondary">Обновить</button>
-          <button id="btn-backup-selected">Создать бэкап</button>
-        </div>
-      </div>
-      <label class="force">
-        <input type="checkbox" id="force-editor" />
-        Разрешить бэкап при запущенном Unreal Editor (версия будет помечена как неконсистентная)
-      </label>
-      <p id="projects-empty" class="subtle hidden">Проекты не найдены. Проверьте корневые папки в настройках.</p>
-      <table class="grid">
-        <thead>
-          <tr>
-            <th>Проект</th>
-            <th>Путь</th>
-            <th>Последнее изменение</th>
-            <th>Последний бэкап</th>
-            <th>Версий</th>
-            <th>Статус</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody id="projects-body"></tbody>
-      </table>
-    </section>
-
-    <section id="tab-versions" class="tab-panel hidden">
-      <div class="row gap space-between">
-        <h2>Версии: <span id="versions-project">—</span></h2>
-        <button id="btn-versions-refresh" class="secondary">Обновить</button>
-      </div>
-      <p id="versions-empty" class="subtle">Выберите проект на вкладке «Проекты».</p>
-      <table class="grid">
-        <thead>
-          <tr>
-            <th>Версия</th>
-            <th>Создана</th>
-            <th>Файлов</th>
-            <th>Размер</th>
-            <th>Состояние</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody id="versions-body"></tbody>
-      </table>
-    </section>
-
-    <section id="tab-log" class="tab-panel hidden">
-      <div class="row gap space-between">
-        <h2>Лог агента</h2>
-        <button id="btn-log-refresh" class="secondary">Обновить</button>
-      </div>
-      <pre id="log-tail" class="log"></pre>
-    </section>
-
-    <section id="tab-settings" class="tab-panel hidden">
-      <div class="row gap space-between">
-        <h2>Настройки</h2>
-        <div class="row gap">
-          <button id="btn-config-export" class="secondary">Экспорт</button>
-          <label class="secondary button-like">Импорт<input type="file" id="config-import" accept="application/json" hidden /></label>
-          <button id="btn-config-save">Сохранить</button>
+  <div class="app">
+    <header class="app-header">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">UE</span>
+        <div class="brand-text">
+          <h1>UE Backup Agent</h1>
+          <p class="muted">Локальный агент автобэкапа проектов Unreal Engine</p>
         </div>
       </div>
 
-      <div id="settings-message" class="banner hidden"></div>
+      <div class="agent-state">
+        <span id="state-pill" class="badge idle">простой</span>
+        <span id="state-detail" class="muted small">—</span>
+      </div>
+    </header>
 
-      <div class="form-grid">
-        <label>Корневые папки проектов (по одной в строке)
-          <textarea id="cfg-roots" rows="3" spellcheck="false"></textarea>
-        </label>
-        <label>Каталог бэкапов (шара)
-          <input id="cfg-share" type="text" spellcheck="false" placeholder="\\server\backup" />
-        </label>
-        <label>Интервал проверки, часы
-          <input id="cfg-interval" type="number" min="1" max="168" />
-        </label>
-        <label>Порог «давно не бэкапили», дней
-          <input id="cfg-stale" type="number" min="0" max="365" />
-        </label>
-        <label>Хранение версий, дней
-          <input id="cfg-retention" type="number" min="1" max="3650" />
-        </label>
-        <label>Глубина поиска проектов
-          <input id="cfg-depth" type="number" min="0" max="16" />
-        </label>
-        <label>Порт веб-интерфейса (только 127.0.0.1)
-          <input id="cfg-port" type="number" min="1024" max="65535" />
-        </label>
-        <label>Исключённые папки (дополнительно, по одной в строке)
-          <textarea id="cfg-excluded-folders" rows="2" spellcheck="false"></textarea>
-        </label>
-        <label>Исключённые плагины (имена каталогов, по одному в строке)
-          <textarea id="cfg-excluded-plugins" rows="2" spellcheck="false"></textarea>
-        </label>
-        <label>Пользователь шары (необязательно)
-          <input id="cfg-share-user" type="text" autocomplete="off" spellcheck="false" />
-        </label>
-        <label>Пароль шары (хранится только через DPAPI)
-          <input id="cfg-share-password" type="password" autocomplete="new-password" placeholder="не задан" />
-        </label>
-        <label class="checkbox">
-          <input id="cfg-autostart" type="checkbox" />
-          Запускать при входе в Windows
-        </label>
+    <section id="progress-panel" class="card progress-panel hidden" aria-live="polite">
+      <div class="card-head">
+        <div>
+          <p class="eyebrow">Текущая операция</p>
+          <h2 id="progress-project">—</h2>
+        </div>
+        <span id="progress-phase" class="badge info">—</span>
+      </div>
+
+      <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+
+      <div class="progress-meta">
+        <span id="progress-file" class="mono truncate">—</span>
+        <span id="progress-bytes" class="muted numeric">—</span>
+        <span id="progress-eta" class="muted numeric">—</span>
+      </div>
+
+      <div class="row gap-sm">
+        <button id="btn-pause" class="secondary" type="button">Пауза</button>
+        <button id="btn-resume" class="secondary" type="button">Продолжить</button>
+        <button id="btn-cancel" class="danger" type="button">Отмена</button>
       </div>
     </section>
-  </main>
 
-  <footer class="footer subtle">
-    <span>Только локальный доступ 127.0.0.1 · токен на процесс</span>
-    <span id="footer-version"></span>
-  </footer>
+    <div id="config-error" class="alert alert-error hidden" role="alert"></div>
+
+    <nav class="tabs" role="tablist" aria-label="Разделы">
+      <button class="tab active" data-tab="projects" type="button" role="tab">Проекты</button>
+      <button class="tab" data-tab="versions" type="button" role="tab">Версии</button>
+      <button class="tab" data-tab="log" type="button" role="tab">Лог</button>
+      <button class="tab" data-tab="settings" type="button" role="tab">Настройки</button>
+    </nav>
+
+    <main>
+      <section id="tab-projects" class="tab-panel">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">Проекты</p>
+              <h2>Все найденные проекты</h2>
+            </div>
+            <div class="row gap-sm">
+              <button id="btn-refresh" class="secondary" type="button" title="Перечитать список проектов">Обновить</button>
+              <button id="btn-backup-selected" type="button" title="Создать новую версию выбранного проекта">Создать бэкап</button>
+            </div>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" id="force-editor" />
+            <span>Разрешить бэкап при запущенном Unreal Editor <span class="muted">— версия будет помечена как неконсистентная</span></span>
+          </label>
+
+          <p id="projects-empty" class="empty hidden">Проекты не найдены. Проверьте корневые папки в настройках.</p>
+
+          <div class="table-wrap">
+            <table class="grid projects-table">
+              <thead>
+                <tr>
+                  <th>Проект</th>
+                  <th>Путь</th>
+                  <th>Изменён</th>
+                  <th>Последний бэкап</th>
+                  <th class="num">Версий</th>
+                  <th>Статус</th>
+                  <th class="actions"><span class="sr-only">Действия</span></th>
+                </tr>
+              </thead>
+              <tbody id="projects-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-versions" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">Версии</p>
+              <h2><span id="versions-project">—</span></h2>
+            </div>
+            <button id="btn-versions-refresh" class="secondary" type="button" title="Перечитать версии проекта">Обновить</button>
+          </div>
+
+          <p id="versions-empty" class="empty">Выберите проект на вкладке «Проекты».</p>
+
+          <div class="table-wrap">
+            <table class="grid versions-table">
+              <thead>
+                <tr>
+                  <th>Версия</th>
+                  <th>Создана</th>
+                  <th class="num">Файлов</th>
+                  <th class="num">Размер</th>
+                  <th>Состояние</th>
+                  <th class="actions"><span class="sr-only">Действия</span></th>
+                </tr>
+              </thead>
+              <tbody id="versions-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-log" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">Диагностика</p>
+              <h2>Лог агента</h2>
+            </div>
+            <button id="btn-log-refresh" class="secondary" type="button" title="Перечитать последние строки лога">Обновить</button>
+          </div>
+          <pre id="log-tail" class="log"></pre>
+        </div>
+      </section>
+
+      <section id="tab-settings" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">Настройки</p>
+              <h2>Параметры агента</h2>
+            </div>
+            <div class="row gap-sm">
+              <button id="btn-config-export" class="secondary" type="button" title="Скачать конфигурацию файлом">Экспорт</button>
+              <label class="secondary button-like" title="Загрузить конфигурацию из файла">
+                Импорт<input type="file" id="config-import" accept="application/json" hidden />
+              </label>
+              <button id="btn-config-save" type="button">Сохранить</button>
+            </div>
+          </div>
+
+          <div id="settings-message" class="alert hidden" role="status"></div>
+
+          <div class="form-grid">
+            <label class="field span-2">
+              <span class="field-label">Корневые папки проектов</span>
+              <textarea id="cfg-roots" rows="3" spellcheck="false" placeholder="F:\Projects"></textarea>
+              <span class="field-hint">По одной папке в строке</span>
+            </label>
+
+            <label class="field span-2">
+              <span class="field-label">Каталог бэкапов (шара)</span>
+              <input id="cfg-share" type="text" spellcheck="false" placeholder="\\server\backup" />
+              <span class="field-hint">Сетевой путь, куда складываются полные снимки</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Интервал проверки, часы</span>
+              <input id="cfg-interval" type="number" min="1" max="168" />
+            </label>
+
+            <label class="field">
+              <span class="field-label">Порог «давно не бэкапили», дней</span>
+              <input id="cfg-stale" type="number" min="0" max="365" />
+            </label>
+
+            <label class="field">
+              <span class="field-label">Хранение версий, дней</span>
+              <input id="cfg-retention" type="number" min="1" max="3650" />
+            </label>
+
+            <label class="field">
+              <span class="field-label">Глубина поиска проектов</span>
+              <input id="cfg-depth" type="number" min="0" max="16" />
+            </label>
+
+            <label class="field">
+              <span class="field-label">Порт веб-интерфейса</span>
+              <input id="cfg-port" type="number" min="1024" max="65535" />
+              <span class="field-hint">Только 127.0.0.1</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Исключённые папки</span>
+              <textarea id="cfg-excluded-folders" rows="2" spellcheck="false"></textarea>
+              <span class="field-hint">Дополнительно, по одной в строке</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Исключённые плагины</span>
+              <textarea id="cfg-excluded-plugins" rows="2" spellcheck="false"></textarea>
+              <span class="field-hint">Имена каталогов, по одному в строке</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Пользователь шары</span>
+              <input id="cfg-share-user" type="text" autocomplete="off" spellcheck="false" />
+              <span class="field-hint">Необязательно</span>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Пароль шары</span>
+              <input id="cfg-share-password" type="password" autocomplete="new-password" placeholder="не задан" />
+              <span class="field-hint">Хранится только через DPAPI</span>
+            </label>
+
+            <label class="check-row span-2">
+              <input id="cfg-autostart" type="checkbox" />
+              <span>Запускать при входе в Windows</span>
+            </label>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Только локальный доступ 127.0.0.1 · токен на процесс</span>
+      <span id="footer-version" class="numeric"></span>
+    </footer>
+  </div>
 
   <script src="/app.js"></script>
 </body>
