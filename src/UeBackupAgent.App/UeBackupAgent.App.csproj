@@ -9,6 +9,13 @@
     <IsPackable>false</IsPackable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
+
+    <!-- Readable file properties; SmartScreen shows the publisher from the signature, not from here,
+         but a proper description makes the exe look intentional in Explorer. -->
+    <AssemblyTitle>UE Backup Agent</AssemblyTitle>
+    <Product>UE Backup Agent</Product>
+    <Description>Локальный агент резервного копирования проектов Unreal Engine</Description>
+    <Version>1.0.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -20,5 +27,12 @@
   <ItemGroup>
     <ProjectReference Include="..\UeBackupAgent.Core\UeBackupAgent.Core.csproj" />
   </ItemGroup>
+
+  <!-- Opt-in Authenticode signing: `dotnet build -p:SignOutput=true`. A rebuild replaces the exe, so
+       the signature must be re-applied; the script reuses the existing certificate. The apphost
+       (UeBackupAgent.exe) is signed, not the managed UeBackupAgent.dll that $(TargetPath) points to. -->
+  <Target Name="SignOutput" AfterTargets="Build" Condition="'$(SignOutput)' == 'true'">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\tools\Sign-Local.ps1&quot; -ExePath &quot;$(TargetDir)$(AssemblyName).exe&quot;" />
+  </Target>
 
 </Project>

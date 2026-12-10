@@ -226,6 +226,126 @@ UeBackupAgent backup verify <проект> <версия>
 Коды выхода: `0` — успех, `1` — ошибка, `2` — операция невозможна (редактор запущен, нет места,
 нет доступа).
 
+## SmartScreen и подпись
+
+Windows показывает «Windows protected your PC / Unknown publisher», потому что `UeBackupAgent.exe` не
+подписан и не имеет репутации. Это не вирус и не ошибка сборки — так работает Microsoft Defender
+SmartScreen для любых самосборных exe. Способы убрать предупреждение, от простого к правильному:
+
+1. **Снять отметку о загрузке из интернета** (частый случай, если exe копировали или распаковывали):
+
+   ```powershell
+   Unblock-File .\src\UeBackupAgent.App\bin\Release\net10.0-windows\UeBackupAgent.exe
+   ```
+
+   Проверить, есть ли отметка: `Get-Item <exe> -Stream *` — наличие `Zone.Identifier` означает, что
+   файл помечен как загруженный, и SmartScreen проверяет его репутацию даже локально.
+
+2. **Подписать сертификатом организации** (рекомендуется). Возьмите сертификат подписи кода из PKI
+   организации и подпишите им:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools\Sign-Local.ps1 -Thumbprint <отпечаток-сертификата> -TimestampServer http://timestamp.digicert.com
+   ```
+
+   Издатель в свойствах файла станет вашим юрлицом. Чтобы предупреждение не появлялось на других
+   машинах домена, корневой сертификат и сертификат издателя распространяются через GPO
+   (Computer Configuration → Policies → Windows Settings → Security Settings → Public Key Policies →
+   Trusted Publishers).
+
+3. **Локальная разработка без PKI.** Скрипт создаст самоподписанный сертификат подписи, добавит его
+   в доверенные хранилища текущего пользователя и подпишет exe:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools\Sign-Local.ps1
+   ```
+
+   Проверить, что скрипт сделает, без изменений: добавьте `-DryRun`.
+
+   После пересборки подпись теряется (exe создаётся заново). Чтобы подписывать автоматически, собирайте
+   с включённой целью подписи:
+
+   ```powershell
+   dotnet build UeBackupAgent.sln -c Release -p:SignOutput=true
+   ```
+
+   Цель переиспользует уже созданный сертификат и подписывает `UeBackupAgent.exe` после сборки.
+
+   Такой сертификат действует только на этой машине; для распространения нужен пункт 2.
+
+4. **Разрешить приложение политикой** (для парка машин). Правильнее не отключать SmartScreen, а
+   добавить правило AppLocker/WDAC по хешу или издателю для `UeBackupAgent.exe`.
+
+Отключать SmartScreen целиком (`Configure Windows Defender SmartScreen = Disabled`) не рекомендуется:
+это снижает защиту всей системы, а проблема решается подписью одного файла.
+
+## Установка на другой компьютер
+
+### Готовый установщик (рекомендуется)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\Build-Setup.ps1
+```
+
+Результат: `artifacts\dist\UEBackupAgent-<версия>-Setup.exe` — **один файл**, который запускается
+двойным кликом как обычная программа:
+
+![Установщик](docs/setup-preview.png)
+
+Что делает установщик:
+
+- показывает окно с каталогом установки и кнопкой «Установить»;
+- без прав администратора ставит в `%LOCALAPPDATA%\Programs\UEBackupAgent`, из-под администратора —
+  в `C:\Program Files\UEBackupAgent`;
+- создаёт `%LOCALAPPDATA%\UEBackupAgent\{data,logs}` и пользовательские переменные
+  `UEBA_DATA_ROOT` / `UEBA_LOG_ROOT`;
+- делает ярлыки на рабочем столе и в меню «Пуск» (с флагом «Запуск от имени администратора»);
+- регистрирует приложение в «Приложениях и возможностях» и кладёт рядом `Uninstall.exe`;
+- проверяет наличие .NET Desktop Runtime 10 и ASP.NET Core Runtime 10 и предупреждает, если их нет;
+- поддерживает тихий режим: `Setup.exe --silent`, удаление: `Setup.exe --uninstall`.
+
+Установщик собран встроенным компилятором Windows (.NET Framework 4.8) с внедрённым внутрь архивом
+приложения, поэтому на целевой машине не нужны ни PowerShell-скрипты, ни .NET SDK.
+
+### Скриптовый пакет (альтернатива)
+
+Соберите архив (publish + подпись + zip):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\Package.ps1
+```
+
+Результат: `artifacts\dist\UEBackupAgent-<версия>-win-x64.zip`. Внутри — `app\` с файлами приложения,
+`Install.ps1` и `README-INSTALL.txt`.
+
+На новом компьютере:
+
+```powershell
+# распаковали архив, зашли в папку UEBackupAgent-<версия>
+powershell -ExecutionPolicy Bypass -File .\Install.ps1
+```
+
+Что делает установщик:
+
+- копирует файлы в `C:\Program Files\UEBackupAgent` (нужны права администратора) или, без прав,
+  в `%LOCALAPPDATA%\Programs\UEBackupAgent`;
+- создаёт `%LOCALAPPDATA%\UEBackupAgent\{data,logs}` и задаёт пользовательские переменные
+  `UEBA_DATA_ROOT` / `UEBA_LOG_ROOT` (данные не зависят от каталога программы);
+- создаёт ярлыки на рабочем столе и в меню «Пуск» (с флагом «Запуск от имени администратора»);
+- добавляет запись в «Приложения и возможности» с корректной командой удаления;
+- проверяет наличие .NET Desktop Runtime 10 и ASP.NET Core Runtime 10 и предупреждает, если их нет.
+
+Ключи: `-PerUser`, `-NoShortcuts`, `-NoRunAsAdmin`, `-InstallDir`, `-DataDir`, `-Force`,
+`-Uninstall`, `-RemoveData`. Пример удаления:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File 'C:\Program Files\UEBackupAgent\Install.ps1' -Uninstall
+```
+
+Пакет собран как framework-dependent: на целевой машине нужны **.NET Desktop Runtime 10** и
+**ASP.NET Core Runtime 10**. Self-contained сборка (один exe без .NET) требует однократного скачивания
+runtime-пакетов с nuget.org; в закрытом контуре это недоступно.
+
 ## Безопасность
 
 - Kestrel слушает только `127.0.0.1`; все вызовы `/api/*` кроме `/api/health` требуют заголовок
