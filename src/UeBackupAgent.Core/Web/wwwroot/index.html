@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>UE Backup Agent</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script>window.__UEBA_TOKEN__ = "__UEBA_TOKEN__";</script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">UE</span>
+      <div>
+        <h1>UE Backup Agent</h1>
+        <p class="subtle">Локальный агент автобэкапа проектов Unreal Engine</p>
+      </div>
+    </div>
+    <div class="agent-state">
+      <span id="state-pill" class="pill idle">простой</span>
+      <span id="state-detail" class="subtle">—</span>
+    </div>
+  </header>
+
+  <section id="progress-panel" class="panel progress hidden">
+    <div class="progress-head">
+      <strong id="progress-project">—</strong>
+      <span id="progress-phase" class="subtle">—</span>
+    </div>
+    <div class="bar"><div id="progress-fill" class="bar-fill"></div></div>
+    <div class="progress-meta">
+      <span id="progress-file" class="mono">—</span>
+      <span id="progress-bytes" class="subtle">—</span>
+      <span id="progress-eta" class="subtle">—</span>
+    </div>
+    <div class="row gap">
+      <button id="btn-pause" class="secondary">Пауза</button>
+      <button id="btn-resume" class="secondary">Продолжить</button>
+      <button id="btn-cancel" class="danger">Отмена</button>
+    </div>
+  </section>
+
+  <div id="config-error" class="banner error hidden"></div>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="projects">Проекты</button>
+    <button class="tab" data-tab="versions">Версии</button>
+    <button class="tab" data-tab="log">Лог</button>
+    <button class="tab" data-tab="settings">Настройки</button>
+  </nav>
+
+  <main>
+    <section id="tab-projects" class="tab-panel">
+      <div class="row gap space-between">
+        <h2>Проекты</h2>
+        <div class="row gap">
+          <button id="btn-refresh" class="secondary">Обновить</button>
+          <button id="btn-backup-selected">Создать бэкап</button>
+        </div>
+      </div>
+      <label class="force">
+        <input type="checkbox" id="force-editor" />
+        Разрешить бэкап при запущенном Unreal Editor (версия будет помечена как неконсистентная)
+      </label>
+      <p id="projects-empty" class="subtle hidden">Проекты не найдены. Проверьте корневые папки в настройках.</p>
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Проект</th>
+            <th>Путь</th>
+            <th>Последнее изменение</th>
+            <th>Последний бэкап</th>
+            <th>Версий</th>
+            <th>Статус</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="projects-body"></tbody>
+      </table>
+    </section>
+
+    <section id="tab-versions" class="tab-panel hidden">
+      <div class="row gap space-between">
+        <h2>Версии: <span id="versions-project">—</span></h2>
+        <button id="btn-versions-refresh" class="secondary">Обновить</button>
+      </div>
+      <p id="versions-empty" class="subtle">Выберите проект на вкладке «Проекты».</p>
+      <table class="grid">
+        <thead>
+          <tr>
+            <th>Версия</th>
+            <th>Создана</th>
+            <th>Файлов</th>
+            <th>Размер</th>
+            <th>Состояние</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="versions-body"></tbody>
+      </table>
+    </section>
+
+    <section id="tab-log" class="tab-panel hidden">
+      <div class="row gap space-between">
+        <h2>Лог агента</h2>
+        <button id="btn-log-refresh" class="secondary">Обновить</button>
+      </div>
+      <pre id="log-tail" class="log"></pre>
+    </section>
+
+    <section id="tab-settings" class="tab-panel hidden">
+      <div class="row gap space-between">
+        <h2>Настройки</h2>
+        <div class="row gap">
+          <button id="btn-config-export" class="secondary">Экспорт</button>
+          <label class="secondary button-like">Импорт<input type="file" id="config-import" accept="application/json" hidden /></label>
+          <button id="btn-config-save">Сохранить</button>
+        </div>
+      </div>
+
+      <div id="settings-message" class="banner hidden"></div>
+
+      <div class="form-grid">
+        <label>Корневые папки проектов (по одной в строке)
+          <textarea id="cfg-roots" rows="3" spellcheck="false"></textarea>
+        </label>
+        <label>Каталог бэкапов (шара)
+          <input id="cfg-share" type="text" spellcheck="false" placeholder="\\server\backup" />
+        </label>
+        <label>Интервал проверки, часы
+          <input id="cfg-interval" type="number" min="1" max="168" />
+        </label>
+        <label>Порог «давно не бэкапили», дней
+          <input id="cfg-stale" type="number" min="0" max="365" />
+        </label>
+        <label>Хранение версий, дней
+          <input id="cfg-retention" type="number" min="1" max="3650" />
+        </label>
+        <label>Глубина поиска проектов
+          <input id="cfg-depth" type="number" min="0" max="16" />
+        </label>
+        <label>Порт веб-интерфейса (только 127.0.0.1)
+          <input id="cfg-port" type="number" min="1024" max="65535" />
+        </label>
+        <label>Исключённые папки (дополнительно, по одной в строке)
+          <textarea id="cfg-excluded-folders" rows="2" spellcheck="false"></textarea>
+        </label>
+        <label>Исключённые плагины (имена каталогов, по одному в строке)
+          <textarea id="cfg-excluded-plugins" rows="2" spellcheck="false"></textarea>
+        </label>
+        <label>Пользователь шары (необязательно)
+          <input id="cfg-share-user" type="text" autocomplete="off" spellcheck="false" />
+        </label>
+        <label>Пароль шары (хранится только через DPAPI)
+          <input id="cfg-share-password" type="password" autocomplete="new-password" placeholder="не задан" />
+        </label>
+        <label class="checkbox">
+          <input id="cfg-autostart" type="checkbox" />
+          Запускать при входе в Windows
+        </label>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer subtle">
+    <span>Только локальный доступ 127.0.0.1 · токен на процесс</span>
+    <span id="footer-version"></span>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
