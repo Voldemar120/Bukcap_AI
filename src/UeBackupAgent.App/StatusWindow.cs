@@ -34,6 +34,11 @@ internal sealed class StatusWindow : Form
 
     private readonly AgentRuntime _runtime;
     private readonly string _interfaceUrl;
+    /// <summary>
+    /// Browser-facing URL: <c>localhost</c> instead of <c>127.0.0.1</c>, because corporate proxy bypass
+    /// lists often include localhost but not the raw loopback IP, which leaves the tab blank.
+    /// </summary>
+    private readonly string _browserUrl;
     private readonly string _dataRoot;
 
     private readonly System.Windows.Forms.Timer _timer;
@@ -56,6 +61,7 @@ internal sealed class StatusWindow : Form
     private bool _hoverCopy;
     private DateTimeOffset _copyHintUntil = DateTimeOffset.MinValue;
     private string? _actionHint;
+    private string? _contextWarning;
     private ProjectsForm? _projectsForm;
 
     private string _statusText = "Простой";
@@ -71,6 +77,7 @@ internal sealed class StatusWindow : Form
     {
         _runtime = runtime;
         _interfaceUrl = interfaceUrl;
+        _browserUrl = interfaceUrl.Replace("127.0.0.1", "localhost", StringComparison.OrdinalIgnoreCase);
         _dataRoot = paths.DataRoot;
         _uiContext = SynchronizationContext.Current;
 
@@ -148,22 +155,43 @@ internal sealed class StatusWindow : Form
             return;
         }
 
-        var url = $"{_interfaceUrl}?v={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+        var url = $"{_browserUrl}?v={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
         SetActionHint("Открываю браузер…");
 
         // Launching a browser can take several seconds (the window is awaited); never block the UI.
-        Task.Run(() =>
+        Task.Run(async () =>
         {
+            string? note = null;
             try
             {
+                // Check the page from inside the agent first: a blank browser tab is almost always an
+                // unusable local page, and this tells the operator exactly what the server returned.
+                var probe = await ProbeInterfaceAsync().ConfigureAwait(false);
+                _runtime.Log.Info("shell.url", $"Самопроверка интерфейса: {probe.Details}", path: _interfaceUrl, result: probe.Ok ? "success" : "failed");
+
+                if (!probe.Ok)
+                {
+                    if (!silent)
+                    {
+                        ReportOpenFailure("открыть интерфейс", _browserUrl, $"локальная страница недоступна ({probe.Details})");
+                    }
+
+                    note = "Локальная страница не отдаётся — смотрите подробности в логе.";
+                    return;
+                }
+
                 var result = ShellLauncher.OpenUrl(url, _runtime.Log);
                 if (!result.Success && !silent)
                 {
-                    ReportOpenFailure("открыть браузер", _interfaceUrl, result.Error);
+                    ReportOpenFailure("открыть браузер", _browserUrl, result.Error);
                 }
                 else if (!result.Success)
                 {
-                    SetActionHint("Браузер не открылся — все действия есть в окне «Проекты».");
+                    note = "Браузер не открылся — все действия есть в окне «Проекты».";
+                }
+                else
+                {
+                    note = result.Note;
                 }
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -171,18 +199,37 @@ internal sealed class StatusWindow : Form
                 _runtime.Log.Error("shell.url", $"Непредвиденная ошибка при открытии браузера: {ex}", path: url, result: "error");
                 if (!silent)
                 {
-                    ReportOpenFailure("открыть браузер", _interfaceUrl, ex.Message);
+                    ReportOpenFailure("открыть браузер", _browserUrl, ex.Message);
                 }
             }
             finally
             {
                 Interlocked.Exchange(ref _opening, 0);
-                if (!silent)
-                {
-                    SetActionHint(null);
-                }
+                SetActionHint(silent ? null : note);
             }
         });
+    }
+
+    /// <summary>Fetches the local page and reports status, size and whether the page title is present.</summary>
+    private async Task<(bool Ok, string Details)> ProbeInterfaceAsync()
+    {
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            using var response = await client.GetAsync(_interfaceUrl).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            var hasTitle = body.Contains("UE Backup Agent", StringComparison.OrdinalIgnoreCase);
+            var hasStyles = body.Contains("styles.css", StringComparison.OrdinalIgnoreCase);
+
+            var details = $"HTTP {(int)response.StatusCode} {response.StatusCode}, {body.Length} символов, "
+                          + $"заголовок: {(hasTitle ? "есть" : "нет")}, css: {(hasStyles ? "есть" : "нет")}";
+
+            return (response.IsSuccessStatusCode && hasTitle, details);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException or NotSupportedException)
+        {
+            return (false, $"запрос не выполнен: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     /// <summary>Opens the native project panel — the app works without a browser.</summary>
@@ -239,7 +286,7 @@ internal sealed class StatusWindow : Form
     {
         try
         {
-            Clipboard.SetText(_interfaceUrl);
+            Clipboard.SetText(_browserUrl);
             _copyHintUntil = DateTimeOffset.UtcNow.AddSeconds(4);
             Invalidate();
         }
@@ -247,11 +294,37 @@ internal sealed class StatusWindow : Form
         {
             MessageBox.Show(
                 this,
-                $"Не удалось скопировать автоматически. Адрес: {_interfaceUrl}",
+                $"Не удалось скопировать автоматически. Адрес: {_browserUrl}",
                 "UE Backup Agent",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information);
         }
+    }
+
+    /// <summary>Persistent note about a restricted launch context (Low integrity), drawn in the card.</summary>
+    public void ShowContextWarning(string text)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            try
+            {
+                BeginInvoke((Action)(() => ShowContextWarning(text)));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+            {
+                // The window is gone.
+            }
+
+            return;
+        }
+
+        _contextWarning = text;
+        Invalidate();
     }
 
     /// <summary>Shows the failure dialog on the UI thread, whatever thread asked for it.</summary>
@@ -285,14 +358,61 @@ internal sealed class StatusWindow : Form
             // Clipboard can be busy; the dialog still shows the value.
         }
 
+        // A shortcut on the desktop is opened by Explorer, i.e. by the shell, exactly like a link in
+        // Word. That path works even when this process is not allowed to start a browser itself.
+        var shortcut = TryCreateDesktopShortcut(target);
+
         MessageBox.Show(
             this,
             $"Не удалось {action} автоматически.\r\n\r\n{target}\r\n\r\n"
             + "Адрес скопирован в буфер обмена — вставьте его в адресную строку (Ctrl+V)."
+            + (shortcut is null
+                ? string.Empty
+                : $"\r\n\r\nЯрлык «{Path.GetFileNameWithoutExtension(shortcut)}» сохранён: {shortcut}\r\n"
+                  + "Двойной клик по нему открывает интерфейс в браузере через Проводник.")
             + (string.IsNullOrWhiteSpace(details) ? string.Empty : $"\r\n\r\nПричина: {details}"),
             "UE Backup Agent",
             MessageBoxButtons.OK,
             MessageBoxIcon.Information);
+    }
+
+    /// <summary>
+    /// Writes an Internet Shortcut (desktop first, then the agent data folder) and returns its path.
+    /// Opening it from Explorer goes through the shell, exactly like a link clicked in Word.
+    /// </summary>
+    private string? TryCreateDesktopShortcut(string url)
+    {
+        var content =
+            "[InternetShortcut]" + Environment.NewLine
+            + $"URL={url}" + Environment.NewLine
+            + $"IconFile={Environment.ProcessPath}" + Environment.NewLine
+            + "IconIndex=0" + Environment.NewLine;
+
+        foreach (var directory in new[]
+                 {
+                     Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                     _dataRoot,
+                 })
+        {
+            if (string.IsNullOrEmpty(directory))
+            {
+                continue;
+            }
+
+            try
+            {
+                Directory.CreateDirectory(directory);
+                var path = Path.Combine(directory, "UE Backup Agent.url");
+                File.WriteAllText(path, content, System.Text.Encoding.Default);
+                return path;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                _runtime.Log.Warn("shell.url", $"Ярлык не создан в {directory}: {ex.Message}", result: "warning");
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Requests a graceful exit; safe to call from the HTTP thread.</summary>
@@ -478,7 +598,7 @@ internal sealed class StatusWindow : Form
         _urlRect = new RectangleF(card.X + S(20), card.Y + S(34), card.Width - S(130), S(24));
         TextRenderer.DrawText(
             graphics,
-            _interfaceUrl,
+            _browserUrl,
             _urlFont,
             Rectangle.Round(_urlRect),
             _hoverUrl ? Accent : TextPrimary,
@@ -486,7 +606,7 @@ internal sealed class StatusWindow : Form
 
         if (_hoverUrl)
         {
-            var size = TextRenderer.MeasureText(graphics, _interfaceUrl, _urlFont, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix);
+            var size = TextRenderer.MeasureText(graphics, _browserUrl, _urlFont, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix);
             var underlineY = _urlRect.Y + _urlRect.Height - S(2);
             using var pen = new Pen(Accent, S(1f));
             graphics.DrawLine(pen, _urlRect.X, underlineY, _urlRect.X + Math.Min(size.Width, _urlRect.Width), underlineY);
@@ -505,6 +625,7 @@ internal sealed class StatusWindow : Form
 
         var copying = DateTimeOffset.UtcNow < _copyHintUntil;
         var hint = _actionHint
+            ?? _contextWarning
             ?? (copying
                 ? "Адрес скопирован — вставьте его в адресную строку браузера."
                 : "Всё есть в окне «Проекты»; браузер необязателен.");

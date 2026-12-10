@@ -19,9 +19,18 @@ namespace UeBackupAgent.App;
 /// </summary>
 internal static class ShellLauncher
 {
-    public sealed record OpenResult(bool Success, string Method, string? Error);
+    public sealed record OpenResult(bool Success, string Method, string? Error, string? Note = null);
 
     private delegate bool Starter(out string error);
+
+    private enum VerifyMode
+    {
+        /// <summary>The URL is handed to a running browser; a new window may not appear, so completion is trusted.</summary>
+        TrustHandoff,
+
+        /// <summary>A new browser window must actually show the page before this counts as success.</summary>
+        RequireWindow,
+    }
 
     private static readonly string[] TotalCommanderCandidates =
     {
@@ -36,6 +45,10 @@ internal static class ShellLauncher
     {
         var failures = new List<string>();
         var baseline = WindowProbe.CaptureVisibleWindows();
+
+        // Old builds left a dedicated "Profile 1" behind; a running blank instance would swallow every
+        // URL we hand to the shell, so it is removed once per launch attempt.
+        CleanDedicatedProfiles();
 
         foreach (var attempt in BuildUrlAttempts(url))
         {
@@ -58,20 +71,52 @@ internal static class ShellLauncher
                 continue;
             }
 
-            if (!WindowProbe.WaitForBrowserWindow(baseline, TimeSpan.FromSeconds(6)))
+            if (attempt.Verify == VerifyMode.TrustHandoff)
+            {
+                // A handoff opens our page in the browser the user already runs. The page title then
+                // appears in that window (or a new one), so any matching window ends the chain.
+                if (WindowProbe.WaitForPageWindow(PageTitleMarker, TimeSpan.FromSeconds(8)))
+                {
+                    log.Info("shell.url", $"Интерфейс открыт: {attempt.Name}.", path: url, result: "success");
+                    return new OpenResult(true, attempt.Name, null);
+                }
+
+                // The handoff was accepted but nothing visible appeared. Stop here on purpose: trying the
+                // remaining methods would open more browser windows and tabs for the same URL.
+                failures.Add($"{attempt.Name}: ссылка передана, но страница не появилась");
+                log.Warn("shell.url.try", $"Ссылка передана ({attempt.Name}), но страница не появилась; цепочка остановлена.", path: url, result: "failed");
+                break;
+            }
+
+            if (WindowProbe.WaitForPageWindow(baseline, PageTitleMarker, TimeSpan.FromSeconds(7))
+                || WindowProbe.WaitForPageWindow(PageTitleMarker, TimeSpan.FromMilliseconds(300)))
+            {
+                log.Info("shell.url", $"Интерфейс открыт: {attempt.Name}.", path: url, result: "success");
+                return new OpenResult(true, attempt.Name, null);
+            }
+
+            if (WindowProbe.HasNewBrowserWindow(baseline))
+            {
+                var titles = WindowProbe.NewBrowserWindowTitles(baseline);
+                var actual = titles.Count == 0 ? "без заголовка" : string.Join(" | ", titles);
+                failures.Add($"{attempt.Name}: окно открылось, но страница не загрузилась (заголовок: {actual})");
+                log.Warn("shell.url.try", $"Окно открылось, но страница не загрузилась ({attempt.Name}); заголовок окна: {actual}.", path: url, result: "failed");
+            }
+            else
             {
                 failures.Add($"{attempt.Name}: окно не появилось");
                 log.Warn("shell.url.try", $"Окно не появилось после ({attempt.Name}).", path: url, result: "failed");
-                continue;
             }
-
-            log.Info("shell.url", $"Интерфейс открыт: {attempt.Name}.", path: url, result: "success");
-            return new OpenResult(true, attempt.Name, null);
         }
 
         var error = string.Join("; ", failures);
-        log.Warn("shell.url", $"Не удалось открыть браузер: {error}", path: url, result: "failed");
-        return new OpenResult(false, "none", error);
+        var integrity = EnvironmentDiagnostics.GetIntegrity(ProfileRoot);
+        log.Warn("shell.url", $"Не удалось открыть браузер ({integrity}): {error}", path: url, result: "failed");
+        return new OpenResult(
+            false,
+            "none",
+            $"{error}. Целостность процесса: {integrity}. Если это Low — приложение запущено в ограниченном контексте, "
+            + "запустите exe двойным кликом из Проводника.");
     }
 
     public static OpenResult OpenFolder(string path, AgentLog log)
@@ -118,41 +163,157 @@ internal static class ShellLauncher
         return new OpenResult(false, "none", error);
     }
 
-    private static List<(string Name, Starter Start)> BuildUrlAttempts(string url)
+    private static List<(string Name, Starter Start, VerifyMode Verify)> BuildUrlAttempts(string url)
     {
-        var attempts = new List<(string Name, Starter Start)>();
+        var attempts = new List<(string Name, Starter Start, VerifyMode Verify)>();
 
-        // 1. Explorer COM first: the shell runs outside this process (and outside its job), so the
-        //    browser starts in a normal context even when direct child processes fail to initialize
-        //    (0x80000003 / 0x15 observed from this process).
-        attempts.Add(("Explorer COM (ShellExecute)", (out string error) => TryComShellExecute(url, out error)));
+        // Hand the URL to the shell first: this is exactly what Word does when a link is clicked, and it
+        // reaches the browser the user already runs with their normal profile.
+        attempts.Add(("cmd start (клик по ссылке)", (out string error) => TryStart(
+            () => Process.Start(new ProcessStartInfo("cmd.exe", $"/c start \"\" \"{url}\"") { UseShellExecute = false }),
+            out error), VerifyMode.TrustHandoff));
 
-        // 2. Chrome (preferred), then the other known browsers with an explicit new window.
-        foreach (var browser in EnumerateKnownBrowsers())
-        {
-            var executable = browser;
-            attempts.Add(($"{Path.GetFileName(executable)} (--new-window)", (out string error) => TryStartBrowser(executable, url, out error)));
-        }
+        attempts.Add(("rundll32 url.dll", (out string error) => TryStartRundll32(url, out error), VerifyMode.TrustHandoff));
+
+        attempts.Add(("оболочка Windows", (out string error) => TryStart(
+            () => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }),
+            out error), VerifyMode.TrustHandoff));
 
         if (TryGetDefaultBrowserCommand(out var command) && TryExtractExecutable(command, out var defaultBrowser))
         {
             var browser = defaultBrowser;
-            attempts.Add(($"браузер по умолчанию ({Path.GetFileName(browser)}) --new-window", (out string error) => TryStartBrowser(browser, url, out error)));
-            attempts.Add(("команда браузера из реестра", (out string error) => TryStartCommand(command, url, out error)));
+            attempts.Add(("команда браузера из реестра", (out string error) => TryStartCommand(command, url, out error), VerifyMode.TrustHandoff));
+
+            if (!IsElevated())
+            {
+                attempts.Add(($"браузер по умолчанию ({Path.GetFileName(browser)}) --new-window", (out string error) => TryStartBrowser(browser, url, out error), VerifyMode.RequireWindow));
+            }
         }
 
-        attempts.Add(("оболочка Windows", (out string error) => TryStart(
-            () => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }),
-            out error)));
+        // A scheduled task runs the URL open outside this process. Only a plain task is created: /ru and
+        // /it are rejected with exit code 1 on machines where task creation is restricted to admins.
+        attempts.Add(("Планировщик задач", (out string error) => TryStartViaScheduler(url, out error), VerifyMode.TrustHandoff));
 
-        attempts.Add(("explorer.exe", (out string error) =>
+        // Direct launches only when the agent is NOT elevated: an elevated process starts a second,
+        // elevated browser instance instead of joining the one the user already runs, which produced
+        // extra windows with an empty profile.
+        if (!IsElevated())
         {
-            var explorerError = StartExplorerAndCheck(url);
-            error = explorerError ?? string.Empty;
-            return explorerError is null;
-        }));
+            foreach (var browser in EnumerateKnownBrowsers())
+            {
+                var executable = browser;
+                attempts.Add(($"{Path.GetFileName(executable)} (--new-window)", (out string error) => TryStartBrowser(executable, url, out error), VerifyMode.RequireWindow));
+            }
+        }
 
         return attempts;
+    }
+
+    /// <summary>True when the agent runs with administrator rights (a separate browser instance then appears).</summary>
+    private static bool IsElevated()
+    {
+        try
+        {
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            return new System.Security.Principal.WindowsPrincipal(identity)
+                .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Opens the URL through a one-shot Windows scheduled task. The scheduler service starts the
+    /// default browser in the interactive session, escaping any restriction on processes spawned
+    /// directly by this application.
+    /// </summary>
+    private static bool TryStartViaScheduler(string url, out string error)
+    {
+        error = string.Empty;
+        var taskName = $"UEBA-Open-{Guid.NewGuid():N}"[..24];
+        string? script = null;
+
+        try
+        {
+            var directory = string.IsNullOrEmpty(ProfileRoot) ? Path.GetTempPath() : ProfileRoot;
+            Directory.CreateDirectory(directory);
+            script = Path.Combine(directory, $"open-url-{Guid.NewGuid():N}.cmd");
+            File.WriteAllText(script, $"@start \"\" \"{url}\"\r\n", Encoding.Default);
+
+            // A plain task is created on purpose: /ru and /it make schtasks exit with code 1 on machines
+            // where task creation is restricted to administrators.
+            if (!RunProcess("schtasks.exe", $"/create /tn \"{taskName}\" /tr \"\\\"{script}\\\"\" /sc once /st 00:00 /f", out var createCode) || createCode != 0)
+            {
+                error = $"schtasks /create вернул код {createCode}";
+                return false;
+            }
+
+            if (!RunProcess("schtasks.exe", $"/run /tn \"{taskName}\"", out var runCode) || runCode != 0)
+            {
+                error = $"schtasks /run вернул код {runCode}";
+                return false;
+            }
+
+            // Give the scheduler a moment to start the task, then clean up the one-shot task. The .cmd
+            // script is left behind on purpose: deleting it before the task runs would break the launch.
+            Thread.Sleep(3000);
+            RunProcess("schtasks.exe", $"/delete /tn \"{taskName}\" /f", out _);
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            error = ex.Message;
+            return false;
+        }
+        finally
+        {
+            if (string.Equals(error, string.Empty, StringComparison.Ordinal) == false && script is not null)
+            {
+                try { File.Delete(script); } catch (IOException) { /* ignore */ }
+            }
+        }
+    }
+
+    private static bool TryStartRundll32(string url, out string error)
+        => TryStart(
+            () => Process.Start(new ProcessStartInfo("rundll32.exe", $"url.dll,FileProtocolHandler \"{url}\"") { UseShellExecute = false }),
+            out error);
+
+    private static bool RunProcess(string executable, string arguments, out int exitCode)
+    {
+        exitCode = -1;
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(executable, arguments) { UseShellExecute = false, CreateNoWindow = true });
+            if (process is null)
+            {
+                return false;
+            }
+
+            if (!process.WaitForExit(12000))
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch (InvalidOperationException)
+                {
+                    // Already exited.
+                }
+
+                return false;
+            }
+
+            exitCode = process.ExitCode;
+            return true;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or ObjectDisposedException)
+        {
+            return false;
+        }
     }
 
     private static List<(string Name, Starter Start)> BuildFolderAttempts(string path)
@@ -230,16 +391,55 @@ internal static class ShellLauncher
         }
     }
 
+    /// <summary>Data folder used for a dedicated browser profile; set once at startup.</summary>
+    public static string? ProfileRoot { get; set; }
+
+    /// <summary>Title of the served page; a browser window is only accepted when it shows it.</summary>
+    private const string PageTitleMarker = "UE Backup Agent";
+
+    private static bool IsChromium(string executable)
+        => Path.GetFileName(executable).ToLowerInvariant() is "chrome.exe" or "msedge.exe" or "brave.exe" or "vivaldi.exe";
+
     private static bool TryStartBrowser(string executable, string url, out string error)
     {
         var name = Path.GetFileName(executable).ToLowerInvariant();
         var arguments = name switch
         {
-            "chrome.exe" or "msedge.exe" or "browser.exe" or "brave.exe" or "vivaldi.exe" => $"--new-window \"{url}\"",
+            "chrome.exe" or "msedge.exe" or "browser.exe" or "brave.exe" or "vivaldi.exe" => $"--new-window \"{url}\" --no-proxy-server",
             "firefox.exe" => $"-new-window \"{url}\"",
             _ => $"\"{url}\"",
         };
 
+        return TryStartBrowserProcess(executable, arguments, out error);
+    }
+
+    /// <summary>
+    /// Deletes browser profiles that earlier builds created under the agent data folder. A blank
+    /// "Profile 1" instance used to capture every later URL handoff, which is why the page never loaded.
+    /// </summary>
+    private static void CleanDedicatedProfiles()
+    {
+        if (string.IsNullOrEmpty(ProfileRoot))
+        {
+            return;
+        }
+
+        try
+        {
+            var directory = Path.Combine(ProfileRoot, "browser-profile");
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // In use by a running browser; harmless.
+        }
+    }
+
+    private static bool TryStartBrowserProcess(string executable, string arguments, out string error)
+    {
         try
         {
             using var process = Process.Start(new ProcessStartInfo(executable, arguments) { UseShellExecute = false });

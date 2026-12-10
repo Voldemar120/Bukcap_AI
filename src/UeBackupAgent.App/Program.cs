@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -71,6 +71,13 @@ internal static class Program
             return 1;
         }
 
+        // Diagnostics runs before the server, tray and window: it must work exactly when the normal
+        // startup cannot (restricted profile, blocked child processes, unreadable browser profile).
+        if (args.Any(a => string.Equals(a, "--diagnose", StringComparison.OrdinalIgnoreCase)))
+        {
+            return RunDiagnostics(paths, args);
+        }
+
         var guard = SingleInstanceGuard.TryAcquire(out var alreadyRunning);
         if (alreadyRunning)
         {
@@ -97,6 +104,28 @@ internal static class Program
 
         using var instanceGuard = guard;
         return RunGui(paths, args);
+    }
+
+    private static int RunDiagnostics(AppPaths paths, string[] args)
+    {
+        string report;
+        try
+        {
+            report = EnvironmentDiagnostics.Run(paths.DataRoot, paths.LogRoot);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            report = $"Не удалось собрать диагностику: {ex.Message}";
+        }
+
+        var quiet = args.Any(a => string.Equals(a, "--quiet", StringComparison.OrdinalIgnoreCase));
+        if (!quiet)
+        {
+            var shown = report.Length > 4000 ? report[..4000] + "\r\n…\r\n(полный отчёт — в папке logs)" : report;
+            MessageBox.Show(shown, "UE Backup Agent — диагностика", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        return 0;
     }
 
     /// <summary>
@@ -259,6 +288,18 @@ internal static class Program
 
         var minimized = args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
         var window = new StatusWindow(runtime, server.Url, paths);
+        ShellLauncher.ProfileRoot = paths.DataRoot;
+
+        // A Low-integrity process cannot write to the user profile or open the running browser's
+        // channel, so browser launches fail instantly. Tell the operator instead of failing silently.
+        var integrity = EnvironmentDiagnostics.GetIntegrity(paths.DataRoot);
+        runtime.Log.Info("app.context", $"Уровень целостности процесса: {integrity}.", result: "success");
+        if (string.Equals(integrity, "Low", StringComparison.OrdinalIgnoreCase))
+        {
+            window.ShowContextWarning(
+                "Ограниченный контекст (Low integrity): браузер и Проводник открыть не удастся. "
+                + "Запустите exe обычным двойным кликом из Проводника.");
+        }
 
         // A second launch asks the running instance to bring this window back.
         server.Ui.ShowWindow = window.RequestShow;
@@ -273,7 +314,8 @@ internal static class Program
             window.Show();
         }
 
-        if (!minimized && !args.Any(a => string.Equals(a, "--no-browser", StringComparison.OrdinalIgnoreCase)))
+        if (!minimized && !string.Equals(integrity, "Low", StringComparison.OrdinalIgnoreCase)
+            && !args.Any(a => string.Equals(a, "--no-browser", StringComparison.OrdinalIgnoreCase)))
         {
             // Silent on failure: on hardened machines the browser simply cannot start, and the app is
             // fully usable through the native project panel.

@@ -73,6 +73,96 @@ internal static class WindowProbe
         return false;
     }
 
+    /// <summary>
+    /// Waits until any visible window (except our own process) shows the given title marker. This also
+    /// detects our page when the browser opened it as a tab in an already running window.
+    /// </summary>
+    public static bool WaitForPageWindow(string titleMarker, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+
+        while (DateTime.UtcNow < deadline)
+        {
+            foreach (var handle in CaptureVisibleWindows())
+            {
+                try
+                {
+                    GetWindowThreadProcessId(handle, out var processId);
+                    if (processId == 0 || processId == (uint)Environment.ProcessId)
+                    {
+                        continue;
+                    }
+
+                    if (GetTitle(handle).Contains(titleMarker, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+                {
+                    return false;
+                }
+            }
+
+            Thread.Sleep(200);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Waits until a new visible browser window shows our page (its title contains the marker). A window
+    /// that opened but stayed blank or on an error page does not count.
+    /// </summary>
+    public static bool WaitForPageWindow(HashSet<IntPtr> before, string titleMarker, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+
+        while (DateTime.UtcNow < deadline)
+        {
+            foreach (var handle in CaptureVisibleWindows())
+            {
+                if (!before.Contains(handle) && IsBrowserWindow(handle) && GetTitle(handle).Contains(titleMarker, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            Thread.Sleep(200);
+        }
+
+        return false;
+    }
+
+    /// <summary>True when any new browser window exists, loaded or not.</summary>
+    public static bool HasNewBrowserWindow(HashSet<IntPtr> before)
+    {
+        foreach (var handle in CaptureVisibleWindows())
+        {
+            if (!before.Contains(handle) && IsBrowserWindow(handle))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Titles of the browser windows that appeared after the baseline; used in diagnostics.</summary>
+    public static IReadOnlyList<string> NewBrowserWindowTitles(HashSet<IntPtr> before)
+    {
+        var titles = new List<string>();
+        foreach (var handle in CaptureVisibleWindows())
+        {
+            if (!before.Contains(handle) && IsBrowserWindow(handle))
+            {
+                titles.Add(GetTitle(handle));
+            }
+        }
+
+        return titles;
+    }
+
     private static bool IsBrowserWindow(IntPtr handle)
     {
         try

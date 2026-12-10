@@ -285,6 +285,44 @@ public sealed class ApiSecurityTests
     }
 
     [TestMethod]
+    public async Task FreshBrowserProfile_LoadsPageFromQueryUrl()
+    {
+        using var environment = new TestEnvironment();
+        environment.CreateProject();
+        await using var agent = environment.CreateAgent();
+        await using var server = await HostTestSupport.StartServerAsync(environment, agent);
+
+        // Exactly what the launcher opens in a brand-new browser profile: the URL carries a cache
+        // buster, and the browser has no cookie yet.
+        using var handler = new HttpClientHandler { UseCookies = true, CookieContainer = new CookieContainer() };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri(server.Url + "/") };
+
+        using var page = await http.GetAsync("/?v=1796901381762");
+        Assert.AreEqual(HttpStatusCode.OK, page.StatusCode);
+        var html = await page.Content.ReadAsStringAsync();
+        StringAssert.Contains(html, "<title>UE Backup Agent</title>");
+        Assert.IsFalse(html.Contains(AgentApiServer.TokenPlaceholder, StringComparison.Ordinal), "the page must carry a real token");
+        Assert.IsNotNull(
+            handler.CookieContainer.GetCookies(new Uri(server.Url))[AgentApiServer.TokenCookie],
+            "the first visit must set the session cookie");
+
+        using var status = await http.GetAsync("api/status");
+        Assert.AreEqual(HttpStatusCode.OK, status.StatusCode, "the fresh cookie must authorize the following calls");
+
+        using var css = await http.GetAsync("styles.css");
+        Assert.AreEqual(HttpStatusCode.OK, css.StatusCode);
+        StringAssert.Contains(await css.Content.ReadAsStringAsync(), ".badge", "the redesigned stylesheet must be served");
+
+        // The launcher opens the page under the name "localhost" (proxy bypass lists often contain it,
+        // while the raw loopback IP is proxied). The server must accept that host name as well.
+        var localhostBase = server.Url.Replace("127.0.0.1", "localhost", StringComparison.OrdinalIgnoreCase);
+        using var localhostClient = new HttpClient { BaseAddress = new Uri(localhostBase + "/") };
+        using var localhostPage = await localhostClient.GetAsync("/");
+        Assert.AreEqual(HttpStatusCode.OK, localhostPage.StatusCode, "the page must load through localhost");
+        StringAssert.Contains(await localhostPage.Content.ReadAsStringAsync(), "<title>UE Backup Agent</title>");
+    }
+
+    [TestMethod]
     public async Task UnknownProject_ReturnsNotFound()
     {
         using var environment = new TestEnvironment();
